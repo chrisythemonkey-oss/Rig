@@ -6,6 +6,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: unzip -q ./*.zip
+      - run: sed -i 's/import net.minecraft.util.Direction;/import net.minecraft.util.math.Direction;/' dispenser-disguise/src/main/java/com/example/dispenserdisguise/DispenserDisguiseClient.java
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
