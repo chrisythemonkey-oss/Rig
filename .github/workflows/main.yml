@@ -56,7 +56,7 @@ jobs:
           yarn_mappings=1.21.11+build.4
           loader_version=0.18.4
 
-          mod_version=1.1.0
+          mod_version=1.2.0
           maven_group=com.example
           archives_base_name=dispenserdisguise
 
@@ -88,13 +88,12 @@ jobs:
             "depends": { "fabricloader": ">=0.16.0", "minecraft": "~1.21.11", "java": ">=21", "fabric-api": "*" }
           }
           EOF_FILE
-          mkdir -p src/main/resources
           cat > src/main/resources/dispenserdisguise.mixins.json << 'EOF_FILE'
           {
             "required": true,
             "package": "com.example.dispenserdisguise.mixin",
             "compatibilityLevel": "JAVA_21",
-            "client": ["ItemEntityRendererMixin"],
+            "client": ["ItemEntityRendererMixin", "ItemModelManagerMixin"],
             "injectors": { "defaultRequire": 1 }
           }
           EOF_FILE
@@ -122,6 +121,26 @@ jobs:
               }
           }
           EOF_FILE
+          cat > src/main/java/com/example/dispenserdisguise/mixin/ItemModelManagerMixin.java << 'EOF_FILE'
+          package com.example.dispenserdisguise.mixin;
+
+          import com.example.dispenserdisguise.DispenserDisguiseClient;
+          import net.minecraft.client.item.ItemModelManager;
+          import net.minecraft.item.ItemStack;
+          import org.spongepowered.asm.mixin.Mixin;
+          import org.spongepowered.asm.mixin.injection.At;
+          import org.spongepowered.asm.mixin.injection.ModifyVariable;
+
+          @Mixin(ItemModelManager.class)
+          public class ItemModelManagerMixin {
+              // Everything that draws an item model (inventory, hotbar, hand, dropped) goes through here.
+              // Swap the stack that gets DRAWN. The real stack is untouched.
+              @ModifyVariable(method = {"updateForLiving", "updateForTopItem", "update"}, at = @At("HEAD"), argsOnly = true)
+              private ItemStack dispenserdisguise$skin(ItemStack stack) {
+                  return DispenserDisguiseClient.skin(stack);
+              }
+          }
+          EOF_FILE
           mkdir -p src/main/java/com/example/dispenserdisguise
           cat > src/main/java/com/example/dispenserdisguise/DispenserDisguiseClient.java << 'EOF_FILE'
           package com.example.dispenserdisguise;
@@ -134,8 +153,8 @@ jobs:
           import net.minecraft.client.MinecraftClient;
           import net.minecraft.client.gui.screen.ingame.Generic3x3ContainerScreen;
           import net.minecraft.entity.ItemEntity;
+          import net.minecraft.item.Item;
           import net.minecraft.item.ItemStack;
-          import net.minecraft.text.Text;
           import net.minecraft.util.hit.BlockHitResult;
           import net.minecraft.util.hit.HitResult;
           import net.minecraft.util.math.BlockPos;
@@ -149,17 +168,17 @@ jobs:
           import java.util.WeakHashMap;
 
           /**
-           * Client-only and purely cosmetic. Right Shift + 1-9 while looking at a dispenser/dropper makes the item
-           * it shoots out LOOK like the item in that slot (on your screen only). Right Shift + 0 turns it off.
-           * The dispenser's contents are remembered from the last time you opened it.
+           * Client-only and purely cosmetic. LEFT Shift + 1-9 while looking at a dispenser/dropper makes the item
+           * it shoots out LOOK like the item in that slot (on your screen only), and that item keeps that look
+           * in your inventory, hotbar and hand too. Left Shift + 0 turns everything off.
+           * No chat/action-bar messages.
            */
           public class DispenserDisguiseClient implements ClientModInitializer {
-              /** Last seen contents (9 slots) of each dispenser, from when you opened it. */
               private static final Map<BlockPos, ItemStack[]> CONTENTS = new HashMap<>();
-              /** Which slot's item each dispenser should look like it shot (0-8). */
               private static final Map<BlockPos, Integer> DISGUISE = new HashMap<>();
-              /** Item entities we already matched to a disguise, so they keep it while flying/landing. */
               private static final Map<ItemEntity, ItemStack> ASSIGNED = Collections.synchronizedMap(new WeakHashMap<>());
+              /** Real item type -> the look it should have everywhere on your screen. */
+              private static final Map<Item, ItemStack> SKIN = new HashMap<>();
 
               private static BlockPos openPos = null;
               private final boolean[] wasDown = new boolean[10];
@@ -171,11 +190,11 @@ jobs:
                           CONTENTS.clear();
                           DISGUISE.clear();
                           ASSIGNED.clear();
+                          SKIN.clear();
                           openPos = null;
                           return;
                       }
 
-                      // Remember what is inside whichever dispenser/dropper screen is open.
                       if (client.currentScreen instanceof Generic3x3ContainerScreen screen) {
                           if (openPos == null) openPos = targetedDispenser(client);
                           if (openPos != null) {
@@ -188,9 +207,8 @@ jobs:
                           openPos = null;
                       }
 
-                      // Right Shift + 1-9 picks the disguise slot, Right Shift + 0 clears it.
                       long win = client.getWindow().getHandle();
-                      boolean shift = GLFW.glfwGetKey(win, GLFW.GLFW_KEY_RIGHT_SHIFT) == GLFW.GLFW_PRESS;
+                      boolean shift = GLFW.glfwGetKey(win, GLFW.GLFW_KEY_LEFT_SHIFT) == GLFW.GLFW_PRESS;
                       for (int n = 0; n <= 9; n++) {
                           boolean down = GLFW.glfwGetKey(win, GLFW.GLFW_KEY_0 + n) == GLFW.GLFW_PRESS;
                           if (down && !wasDown[n] && shift && client.currentScreen == null) {
@@ -198,14 +216,9 @@ jobs:
                               if (pos != null) {
                                   if (n == 0) {
                                       DISGUISE.remove(pos);
-                                      say(client, "Disguise off");
-                                  } else if (!CONTENTS.containsKey(pos)) {
-                                      say(client, "Open this dispenser once first so I can see what's in it");
-                                  } else if (CONTENTS.get(pos)[n - 1].isEmpty()) {
-                                      say(client, "Slot " + n + " was empty when you last opened it");
-                                  } else {
+                                      SKIN.clear();
+                                  } else if (CONTENTS.containsKey(pos) && !CONTENTS.get(pos)[n - 1].isEmpty()) {
                                       DISGUISE.put(pos, n - 1);
-                                      say(client, "It will look like slot " + n + " shot out");
                                   }
                               }
                           }
@@ -223,8 +236,11 @@ jobs:
                   return null;
               }
 
-              private static void say(MinecraftClient client, String msg) {
-                  if (client.player != null) client.player.sendMessage(Text.literal(msg), true);
+              /** Used by the ItemModelManager mixin: the look to draw for this stack. */
+              public static ItemStack skin(ItemStack stack) {
+                  if (SKIN.isEmpty() || stack == null || stack.isEmpty()) return stack;
+                  ItemStack fake = SKIN.get(stack.getItem());
+                  return fake != null ? fake : stack;
               }
 
               /** Called by the renderer mixin. Returns the stack to DRAW for this item entity, or null for the real one. */
@@ -242,7 +258,6 @@ jobs:
                       BlockState state = world.getBlockState(pos);
                       if (!(state.getBlock() instanceof DispenserBlock)) continue;
                       Direction dir = state.get(DispenserBlock.FACING);
-                      // Dispensers/droppers spawn the item about 0.7 blocks out of the front face.
                       Vec3d spawn = Vec3d.ofCenter(pos).add(dir.getOffsetX() * 0.7, dir.getOffsetY() * 0.7, dir.getOffsetZ() * 0.7);
                       double dx = entity.getX() - spawn.x;
                       double dy = entity.getY() - spawn.y;
@@ -250,6 +265,8 @@ jobs:
                       if (dx * dx + dy * dy + dz * dz < 2.25) {
                           ItemStack fake = contents[e.getValue()].copyWithCount(1);
                           ASSIGNED.put(entity, fake);
+                          Item real = entity.getStack().getItem();
+                          if (real != fake.getItem()) SKIN.put(real, fake);
                           return fake;
                       }
                   }
@@ -268,4 +285,4 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: dispenserdisguise-jar
-          path: proj/build/libs/dispenserdisguise-1.1.0.jar
+          path: proj/build/libs/dispenserdisguise-1.2.0.jar
