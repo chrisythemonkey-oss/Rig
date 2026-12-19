@@ -56,7 +56,7 @@ jobs:
           yarn_mappings=1.21.11+build.4
           loader_version=0.18.4
 
-          mod_version=1.2.2
+          mod_version=1.2.3
           maven_group=com.example
           archives_base_name=dispenserdisguise
 
@@ -178,7 +178,7 @@ jobs:
               private static final Map<BlockPos, Integer> DISGUISE = new HashMap<>();
               private static final Map<ItemEntity, ItemStack> ASSIGNED = Collections.synchronizedMap(new WeakHashMap<>());
               /** Real item type -> the look it should have everywhere on your screen. */
-              private static final Map<Item, ItemStack> SKIN = new HashMap<>();
+              private static final java.util.List<ItemStack[]> SKIN = new java.util.ArrayList<>();
 
               private static BlockPos openPos = null;
               private final boolean[] wasDown = new boolean[10];
@@ -250,8 +250,10 @@ jobs:
               /** Used by the ItemModelManager mixin: the look to draw for this stack. */
               public static ItemStack skin(ItemStack stack) {
                   if (SKIN.isEmpty() || stack == null || stack.isEmpty()) return stack;
-                  ItemStack fake = SKIN.get(stack.getItem());
-                  return fake != null ? fake : stack;
+                  for (ItemStack[] p : SKIN) {
+                      if (ItemStack.areItemsAndComponentsEqual(p[0], stack)) return p[1];
+                  }
+                  return stack;
               }
 
               /** Called by the renderer mixin. Returns the stack to DRAW for this item entity, or null for the real one. */
@@ -277,8 +279,12 @@ jobs:
                           ItemStack fake = contents[e.getValue()].copyWithCount(1);
                           ASSIGNED.put(entity, fake);
                           say(MinecraftClient.getInstance(), "disguise applied to flying item");
-                          Item real = entity.getStack().getItem();
-                          if (real != fake.getItem()) SKIN.put(real, fake);
+                          ItemStack real = entity.getStack().copyWithCount(1);
+                          if (!ItemStack.areItemsAndComponentsEqual(real, fake)) {
+                              SKIN.removeIf(p -> ItemStack.areItemsAndComponentsEqual(p[0], real));
+                              SKIN.add(new ItemStack[]{real, fake});
+                              if (SKIN.size() > 64) SKIN.remove(0);
+                          }
                           return fake;
                       }
                   }
@@ -297,4 +303,4 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: dispenserdisguise-jar
-          path: proj/build/libs/dispenserdisguise-1.2.2.jar
+          path: proj/build/libs/dispenserdisguise-1.2.3.jar
