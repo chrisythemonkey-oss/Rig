@@ -56,7 +56,7 @@ jobs:
           yarn_mappings=1.21.11+build.4
           loader_version=0.18.4
 
-          mod_version=1.2.0
+          mod_version=1.2.1
           maven_group=com.example
           archives_base_name=dispenserdisguise
 
@@ -155,6 +155,7 @@ jobs:
           import net.minecraft.entity.ItemEntity;
           import net.minecraft.item.Item;
           import net.minecraft.item.ItemStack;
+          import net.minecraft.text.Text;
           import net.minecraft.util.hit.BlockHitResult;
           import net.minecraft.util.hit.HitResult;
           import net.minecraft.util.math.BlockPos;
@@ -201,6 +202,7 @@ jobs:
                               var handler = screen.getScreenHandler();
                               ItemStack[] arr = new ItemStack[9];
                               for (int i = 0; i < 9; i++) arr[i] = handler.getSlot(i).getStack().copy();
+                              if (!CONTENTS.containsKey(openPos)) say(client, "saved contents of this dispenser");
                               CONTENTS.put(openPos, arr);
                           }
                       } else {
@@ -213,13 +215,19 @@ jobs:
                           boolean down = GLFW.glfwGetKey(win, GLFW.GLFW_KEY_0 + n) == GLFW.GLFW_PRESS;
                           if (down && !wasDown[n] && shift && client.currentScreen == null) {
                               BlockPos pos = targetedDispenser(client);
-                              if (pos != null) {
-                                  if (n == 0) {
-                                      DISGUISE.remove(pos);
-                                      SKIN.clear();
-                                  } else if (CONTENTS.containsKey(pos) && !CONTENTS.get(pos)[n - 1].isEmpty()) {
-                                      DISGUISE.put(pos, n - 1);
-                                  }
+                              if (pos == null) {
+                                  say(client, "key " + n + " seen, but crosshair is not on a dispenser");
+                              } else if (n == 0) {
+                                  DISGUISE.remove(pos);
+                                  SKIN.clear();
+                                  say(client, "off");
+                              } else if (!CONTENTS.containsKey(pos)) {
+                                  say(client, "open this dispenser once first");
+                              } else if (CONTENTS.get(pos)[n - 1].isEmpty()) {
+                                  say(client, "slot " + n + " was empty");
+                              } else {
+                                  DISGUISE.put(pos, n - 1);
+                                  say(client, "slot " + n + " set");
                               }
                           }
                           wasDown[n] = down;
@@ -234,6 +242,10 @@ jobs:
                       return h.getBlockPos();
                   }
                   return null;
+              }
+
+              private static void say(MinecraftClient client, String msg) {
+                  if (client.player != null) client.player.sendMessage(Text.literal("[DD] " + msg), true);
               }
 
               /** Used by the ItemModelManager mixin: the look to draw for this stack. */
@@ -265,6 +277,7 @@ jobs:
                       if (dx * dx + dy * dy + dz * dz < 2.25) {
                           ItemStack fake = contents[e.getValue()].copyWithCount(1);
                           ASSIGNED.put(entity, fake);
+                          say(MinecraftClient.getInstance(), "disguise applied to flying item");
                           Item real = entity.getStack().getItem();
                           if (real != fake.getItem()) SKIN.put(real, fake);
                           return fake;
@@ -285,4 +298,4 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: dispenserdisguise-jar
-          path: proj/build/libs/dispenserdisguise-1.2.0.jar
+          path: proj/build/libs/dispenserdisguise-1.2.1.jar
