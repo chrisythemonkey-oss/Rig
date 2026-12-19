@@ -56,7 +56,7 @@ jobs:
           yarn_mappings=1.21.11+build.4
           loader_version=0.18.4
 
-          mod_version=1.2.5
+          mod_version=1.2.7
           maven_group=com.example
           archives_base_name=dispenserdisguise
 
@@ -201,6 +201,8 @@ jobs:
               private static final java.util.List<ItemStack[]> SKIN = new java.util.ArrayList<>();
 
               private static BlockPos openPos = null;
+              /** When set, every item of this type is DRAWN as this stack on your screen. */
+              private static ItemStack FORCE = null;
               private final boolean[] wasDown = new boolean[10];
 
               @Override
@@ -211,6 +213,7 @@ jobs:
                           DISGUISE.clear();
                           ASSIGNED.clear();
                           SKIN.clear();
+                          FORCE = null;
                           openPos = null;
                           return;
                       }
@@ -239,6 +242,7 @@ jobs:
                               } else if (n == 0) {
                                   DISGUISE.remove(pos);
                                   SKIN.clear();
+                                  FORCE = null;
                                   say(client, "off");
                               } else if (!CONTENTS.containsKey(pos)) {
                                   say(client, "open this dispenser once first");
@@ -246,6 +250,7 @@ jobs:
                                   say(client, "slot " + n + " was empty");
                               } else {
                                   DISGUISE.put(pos, n - 1);
+                                  FORCE = CONTENTS.get(pos)[n - 1].copyWithCount(1);
                                   say(client, "slot " + n + " set");
                               }
                           }
@@ -270,6 +275,15 @@ jobs:
               /** Used by the ItemModelManager mixin: the look to draw for this stack. */
               private static final Map<String, Long> LAST = new HashMap<>();
 
+              /** Same item? Maps count as the same when their map id matches, even if other data differs. */
+              private static boolean same(ItemStack a, ItemStack b) {
+                  if (a.getItem() != b.getItem()) return false;
+                  var ma = a.get(net.minecraft.component.DataComponentTypes.MAP_ID);
+                  var mb = b.get(net.minecraft.component.DataComponentTypes.MAP_ID);
+                  if (ma != null && mb != null) return ma.equals(mb);
+                  return ItemStack.areItemsAndComponentsEqual(a, b);
+              }
+
               public static ItemStack skin(ItemStack stack, String where) {
                   ItemStack out = skin(stack);
                   if (out != stack) {
@@ -284,9 +298,11 @@ jobs:
               }
 
               public static ItemStack skin(ItemStack stack) {
-                  if (SKIN.isEmpty() || stack == null || stack.isEmpty()) return stack;
+                  if (stack == null || stack.isEmpty()) return stack;
+                  if (FORCE != null && stack.getItem() == FORCE.getItem() && !same(stack, FORCE)) return FORCE;
+                  if (SKIN.isEmpty()) return stack;
                   for (ItemStack[] p : SKIN) {
-                      if (ItemStack.areItemsAndComponentsEqual(p[0], stack)) return p[1];
+                      if (same(p[0], stack)) return p[1];
                   }
                   return stack;
               }
@@ -315,8 +331,8 @@ jobs:
                           ASSIGNED.put(entity, fake);
                           say(MinecraftClient.getInstance(), "disguise applied to flying item");
                           ItemStack real = entity.getStack().copyWithCount(1);
-                          if (!ItemStack.areItemsAndComponentsEqual(real, fake)) {
-                              SKIN.removeIf(p -> ItemStack.areItemsAndComponentsEqual(p[0], real));
+                          if (!same(real, fake)) {
+                              SKIN.removeIf(p -> same(p[0], real));
                               SKIN.add(new ItemStack[]{real, fake});
                               say(MinecraftClient.getInstance(), "remembered: real item -> look");
                               if (SKIN.size() > 64) SKIN.remove(0);
@@ -339,4 +355,4 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: dispenserdisguise-jar
-          path: proj/build/libs/dispenserdisguise-1.2.5.jar
+          path: proj/build/libs/dispenserdisguise-1.2.7.jar
