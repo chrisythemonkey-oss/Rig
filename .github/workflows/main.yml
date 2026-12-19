@@ -56,7 +56,7 @@ jobs:
           yarn_mappings=1.21.11+build.4
           loader_version=0.18.4
 
-          mod_version=1.2.3
+          mod_version=1.2.4
           maven_group=com.example
           archives_base_name=dispenserdisguise
 
@@ -93,7 +93,7 @@ jobs:
             "required": true,
             "package": "com.example.dispenserdisguise.mixin",
             "compatibilityLevel": "JAVA_21",
-            "client": ["ItemEntityRendererMixin", "ItemModelManagerMixin"],
+            "client": ["ItemEntityRendererMixin", "ItemModelManagerMixin", "HeldItemRendererMixin"],
             "injectors": { "defaultRequire": 1 }
           }
           EOF_FILE
@@ -137,6 +137,25 @@ jobs:
               // Swap the stack that gets DRAWN. The real stack is untouched.
               @ModifyVariable(method = {"updateForLiving", "updateForTopItem", "update"}, at = @At("HEAD"), argsOnly = true)
               private ItemStack dispenserdisguise$skin(ItemStack stack) {
+                  return DispenserDisguiseClient.skin(stack);
+              }
+          }
+          EOF_FILE
+          cat > src/main/java/com/example/dispenserdisguise/mixin/HeldItemRendererMixin.java << 'EOF_FILE'
+          package com.example.dispenserdisguise.mixin;
+
+          import com.example.dispenserdisguise.DispenserDisguiseClient;
+          import net.minecraft.client.render.item.HeldItemRenderer;
+          import net.minecraft.item.ItemStack;
+          import org.spongepowered.asm.mixin.Mixin;
+          import org.spongepowered.asm.mixin.injection.At;
+          import org.spongepowered.asm.mixin.injection.ModifyVariable;
+
+          @Mixin(HeldItemRenderer.class)
+          public class HeldItemRendererMixin {
+              // First-person held items (and held maps) are drawn here, not through ItemModelManager.
+              @ModifyVariable(method = "renderFirstPersonItem", at = @At("HEAD"), argsOnly = true, require = 0)
+              private ItemStack dispenserdisguise$heldSkin(ItemStack stack) {
                   return DispenserDisguiseClient.skin(stack);
               }
           }
@@ -303,4 +322,4 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: dispenserdisguise-jar
-          path: proj/build/libs/dispenserdisguise-1.2.3.jar
+          path: proj/build/libs/dispenserdisguise-1.2.4.jar
