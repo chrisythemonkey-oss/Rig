@@ -56,7 +56,7 @@ jobs:
           yarn_mappings=1.21.11+build.4
           loader_version=0.18.4
 
-          mod_version=1.2.7
+          mod_version=1.3.3
           maven_group=com.example
           archives_base_name=dispenserdisguise
 
@@ -93,7 +93,7 @@ jobs:
             "required": true,
             "package": "com.example.dispenserdisguise.mixin",
             "compatibilityLevel": "JAVA_21",
-            "client": ["ItemEntityRendererMixin", "ItemModelManagerMixin", "HeldItemRendererMixin"],
+            "client": ["ItemEntityRendererMixin"],
             "injectors": { "defaultRequire": 1 }
           }
           EOF_FILE
@@ -121,45 +121,6 @@ jobs:
               }
           }
           EOF_FILE
-          cat > src/main/java/com/example/dispenserdisguise/mixin/ItemModelManagerMixin.java << 'EOF_FILE'
-          package com.example.dispenserdisguise.mixin;
-
-          import com.example.dispenserdisguise.DispenserDisguiseClient;
-          import net.minecraft.client.item.ItemModelManager;
-          import net.minecraft.item.ItemStack;
-          import org.spongepowered.asm.mixin.Mixin;
-          import org.spongepowered.asm.mixin.injection.At;
-          import org.spongepowered.asm.mixin.injection.ModifyVariable;
-
-          @Mixin(ItemModelManager.class)
-          public class ItemModelManagerMixin {
-              // Everything that draws an item model (inventory, hotbar, hand, dropped) goes through here.
-              // Swap the stack that gets DRAWN. The real stack is untouched.
-              @ModifyVariable(method = {"updateForLiving", "updateForTopItem", "update"}, at = @At("HEAD"), argsOnly = true)
-              private ItemStack dispenserdisguise$skin(ItemStack stack) {
-                  return DispenserDisguiseClient.skin(stack, "gui/inv");
-              }
-          }
-          EOF_FILE
-          cat > src/main/java/com/example/dispenserdisguise/mixin/HeldItemRendererMixin.java << 'EOF_FILE'
-          package com.example.dispenserdisguise.mixin;
-
-          import com.example.dispenserdisguise.DispenserDisguiseClient;
-          import net.minecraft.client.render.item.HeldItemRenderer;
-          import net.minecraft.item.ItemStack;
-          import org.spongepowered.asm.mixin.Mixin;
-          import org.spongepowered.asm.mixin.injection.At;
-          import org.spongepowered.asm.mixin.injection.ModifyVariable;
-
-          @Mixin(HeldItemRenderer.class)
-          public class HeldItemRendererMixin {
-              // First-person held items (and held maps) are drawn here, not through ItemModelManager.
-              @ModifyVariable(method = "renderFirstPersonItem", at = @At("HEAD"), argsOnly = true, require = 0)
-              private ItemStack dispenserdisguise$heldSkin(ItemStack stack) {
-                  return DispenserDisguiseClient.skin(stack, "HAND");
-              }
-          }
-          EOF_FILE
           mkdir -p src/main/java/com/example/dispenserdisguise
           cat > src/main/java/com/example/dispenserdisguise/DispenserDisguiseClient.java << 'EOF_FILE'
           package com.example.dispenserdisguise;
@@ -171,8 +132,11 @@ jobs:
           import net.minecraft.block.entity.DispenserBlockEntity;
           import net.minecraft.client.MinecraftClient;
           import net.minecraft.client.gui.screen.ingame.Generic3x3ContainerScreen;
+          import net.minecraft.component.DataComponentTypes;
+          import net.minecraft.entity.Entity;
           import net.minecraft.entity.ItemEntity;
-          import net.minecraft.item.Item;
+          import net.minecraft.entity.decoration.ItemFrameEntity;
+          import net.minecraft.entity.player.PlayerInventory;
           import net.minecraft.item.ItemStack;
           import net.minecraft.text.Text;
           import net.minecraft.util.hit.BlockHitResult;
@@ -185,34 +149,50 @@ jobs:
           import java.util.Collections;
           import java.util.HashMap;
           import java.util.Map;
+          import java.util.UUID;
           import java.util.WeakHashMap;
 
           /**
-           * Client-only and purely cosmetic. LEFT Shift + 1-9 while looking at a dispenser/dropper makes the item
-           * it shoots out LOOK like the item in that slot (on your screen only), and that item keeps that look
-           * in your inventory, hotbar and hand too. Left Shift + 0 turns everything off.
-           * No chat/action-bar messages.
+           * Client-only and purely visual. LEFT Shift + 1-9 while aiming at a dispenser/dropper picks that slot's item.
+           * From then on every item of that kind on YOUR screen looks like it: flying out, in your hand, hotbar,
+           * inventory and in item frames. The server keeps the real items. Left Shift + 0 turns it off.
            */
           public class DispenserDisguiseClient implements ClientModInitializer {
               private static final Map<BlockPos, ItemStack[]> CONTENTS = new HashMap<>();
               private static final Map<BlockPos, Integer> DISGUISE = new HashMap<>();
               private static final Map<ItemEntity, ItemStack> ASSIGNED = Collections.synchronizedMap(new WeakHashMap<>());
-              /** Real item type -> the look it should have everywhere on your screen. */
-              private static final java.util.List<ItemStack[]> SKIN = new java.util.ArrayList<>();
+
+              /** The look everything of that item type is forced to. */
+              private static ItemStack FORCE = null;
+              /** What was really in each inventory slot / item frame before we changed how it looks. */
+              private static final Map<Integer, ItemStack> REAL_SLOTS = new HashMap<>();
+              private static final Map<UUID, ItemStack> REAL_FRAMES = new HashMap<>();
+
+              /** Real maps we have swapped in your inventory. Only item frames holding one of these get changed. */
+              private static final java.util.List<ItemStack> KNOWN_REAL = new java.util.ArrayList<>();
 
               private static BlockPos openPos = null;
-              /** When set, every item of this type is DRAWN as this stack on your screen. */
-              private static ItemStack FORCE = null;
+              private static int tickCount = 0;
               private final boolean[] wasDown = new boolean[10];
 
               @Override
               public void onInitializeClient() {
+                  // Re-apply at the START of every tick too, so a server resync is covered as early as possible.
+                  ClientTickEvents.START_CLIENT_TICK.register(client -> {
+                      if (FORCE != null && client.world != null && client.player != null
+                              && !(client.currentScreen instanceof Generic3x3ContainerScreen)) {
+                          applyInventory(client);
+                          applyFrames(client);
+                      }
+                  });
                   ClientTickEvents.END_CLIENT_TICK.register(client -> {
                       if (client.world == null || client.player == null) {
                           CONTENTS.clear();
                           DISGUISE.clear();
                           ASSIGNED.clear();
-                          SKIN.clear();
+                          REAL_SLOTS.clear();
+                          REAL_FRAMES.clear();
+                          KNOWN_REAL.clear();
                           FORCE = null;
                           openPos = null;
                           return;
@@ -224,7 +204,6 @@ jobs:
                               var handler = screen.getScreenHandler();
                               ItemStack[] arr = new ItemStack[9];
                               for (int i = 0; i < 9; i++) arr[i] = handler.getSlot(i).getStack().copy();
-                              if (!CONTENTS.containsKey(openPos)) say(client, "saved contents of this dispenser");
                               CONTENTS.put(openPos, arr);
                           }
                       } else {
@@ -236,27 +215,116 @@ jobs:
                       for (int n = 0; n <= 9; n++) {
                           boolean down = GLFW.glfwGetKey(win, GLFW.GLFW_KEY_0 + n) == GLFW.GLFW_PRESS;
                           if (down && !wasDown[n] && shift && client.currentScreen == null) {
-                              BlockPos pos = targetedDispenser(client);
-                              if (pos == null) {
-                                  say(client, "key " + n + " seen, but crosshair is not on a dispenser");
-                              } else if (n == 0) {
-                                  DISGUISE.remove(pos);
-                                  SKIN.clear();
+                              if (n == 0) {
+                                  restoreAll(client);
                                   FORCE = null;
+                                  DISGUISE.clear();
                                   say(client, "off");
-                              } else if (!CONTENTS.containsKey(pos)) {
-                                  say(client, "open this dispenser once first");
-                              } else if (CONTENTS.get(pos)[n - 1].isEmpty()) {
-                                  say(client, "slot " + n + " was empty");
                               } else {
-                                  DISGUISE.put(pos, n - 1);
-                                  FORCE = CONTENTS.get(pos)[n - 1].copyWithCount(1);
-                                  say(client, "slot " + n + " set");
+                                  BlockPos pos = targetedDispenser(client);
+                                  if (pos == null) {
+                                      say(client, "aim at the dispenser first");
+                                  } else if (!CONTENTS.containsKey(pos)) {
+                                      say(client, "open this dispenser once first");
+                                  } else if (CONTENTS.get(pos)[n - 1].isEmpty()) {
+                                      say(client, "slot " + n + " was empty");
+                                  } else {
+                                      restoreAll(client);
+                                      DISGUISE.put(pos, n - 1);
+                                      FORCE = CONTENTS.get(pos)[n - 1].copyWithCount(1);
+                                      say(client, "slot " + n + " set");
+                                  }
                               }
                           }
                           wasDown[n] = down;
                       }
+
+                      tickCount++;
+                      if (FORCE != null) {
+                          if (client.currentScreen instanceof Generic3x3ContainerScreen) {
+                              restoreInventory(client);   // dispenser menu looks completely normal
+                          } else {
+                              applyInventory(client);
+                              applyFrames(client);
+                          }
+                      }
                   });
+              }
+
+              /** Same item? Maps count as the same when their map id matches. */
+              private static boolean same(ItemStack a, ItemStack b) {
+                  if (a.getItem() != b.getItem()) return false;
+                  var ma = a.get(DataComponentTypes.MAP_ID);
+                  var mb = b.get(DataComponentTypes.MAP_ID);
+                  if (ma != null && mb != null) return ma.equals(mb);
+                  return ItemStack.areItemsAndComponentsEqual(a, b);
+              }
+
+              /** Make every matching item in your own inventory (hotbar, hand, main slots) look like FORCE. */
+              private static void applyInventory(MinecraftClient client) {
+                  PlayerInventory inv = client.player.getInventory();
+                  for (int i = 0; i < inv.size(); i++) {
+                      ItemStack s = inv.getStack(i);
+                      if (s.isEmpty() || s.getItem() != FORCE.getItem() || same(s, FORCE)) continue;
+                      REAL_SLOTS.put(i, s.copy());
+                      addKnown(s);
+                      inv.setStack(i, FORCE.copyWithCount(s.getCount()));
+                  }
+              }
+
+              /** Make maps hanging in item frames look like FORCE. */
+              private static void applyFrames(MinecraftClient client) {
+                  for (Entity e : client.world.getEntities()) {
+                      if (e instanceof ItemFrameEntity f) {
+                          ItemStack s = f.getHeldItemStack();
+                          if (s.isEmpty() || s.getItem() != FORCE.getItem() || same(s, FORCE) || !isKnownReal(s)) continue;
+                          REAL_FRAMES.put(f.getUuid(), s.copy());
+                          f.setHeldItemStack(FORCE.copyWithCount(1), false);
+                      }
+                  }
+              }
+
+              /** Put the real items back on your screen. */
+              private static void restoreInventory(MinecraftClient client) {
+                  if (client.player != null) {
+                      PlayerInventory inv = client.player.getInventory();
+                      for (Map.Entry<Integer, ItemStack> en : REAL_SLOTS.entrySet()) {
+                          int i = en.getKey();
+                          if (i < 0 || i >= inv.size()) continue;
+                          ItemStack cur = inv.getStack(i);
+                          if (!cur.isEmpty() && cur.getItem() == en.getValue().getItem()) {
+                              ItemStack real = en.getValue().copy();
+                              real.setCount(cur.getCount());
+                              inv.setStack(i, real);
+                          }
+                      }
+                  }
+                  REAL_SLOTS.clear();
+              }
+
+              /** Put the real items back everywhere (inventory and item frames). */
+              private static void restoreAll(MinecraftClient client) {
+                  restoreInventory(client);
+                  if (client.world != null && !REAL_FRAMES.isEmpty()) {
+                      for (Entity e : client.world.getEntities()) {
+                          if (e instanceof ItemFrameEntity f) {
+                              ItemStack real = REAL_FRAMES.get(f.getUuid());
+                              if (real != null) f.setHeldItemStack(real.copy(), false);
+                          }
+                      }
+                  }
+                  REAL_FRAMES.clear();
+                  KNOWN_REAL.clear();
+              }
+
+              private static void addKnown(ItemStack s) {
+                  for (ItemStack k : KNOWN_REAL) if (same(k, s)) return;
+                  KNOWN_REAL.add(s.copyWithCount(1));
+              }
+
+              private static boolean isKnownReal(ItemStack s) {
+                  for (ItemStack k : KNOWN_REAL) if (same(k, s)) return true;
+                  return false;
               }
 
               private static BlockPos targetedDispenser(MinecraftClient client) {
@@ -272,42 +340,7 @@ jobs:
                   if (client.player != null) client.player.sendMessage(Text.literal("[DD] " + msg), true);
               }
 
-              /** Used by the ItemModelManager mixin: the look to draw for this stack. */
-              private static final Map<String, Long> LAST = new HashMap<>();
-
-              /** Same item? Maps count as the same when their map id matches, even if other data differs. */
-              private static boolean same(ItemStack a, ItemStack b) {
-                  if (a.getItem() != b.getItem()) return false;
-                  var ma = a.get(net.minecraft.component.DataComponentTypes.MAP_ID);
-                  var mb = b.get(net.minecraft.component.DataComponentTypes.MAP_ID);
-                  if (ma != null && mb != null) return ma.equals(mb);
-                  return ItemStack.areItemsAndComponentsEqual(a, b);
-              }
-
-              public static ItemStack skin(ItemStack stack, String where) {
-                  ItemStack out = skin(stack);
-                  if (out != stack) {
-                      long now = System.currentTimeMillis();
-                      Long last = LAST.get(where);
-                      if (last == null || now - last > 1500) {
-                          LAST.put(where, now);
-                          say(MinecraftClient.getInstance(), where + " skin applied");
-                      }
-                  }
-                  return out;
-              }
-
-              public static ItemStack skin(ItemStack stack) {
-                  if (stack == null || stack.isEmpty()) return stack;
-                  if (FORCE != null && stack.getItem() == FORCE.getItem() && !same(stack, FORCE)) return FORCE;
-                  if (SKIN.isEmpty()) return stack;
-                  for (ItemStack[] p : SKIN) {
-                      if (same(p[0], stack)) return p[1];
-                  }
-                  return stack;
-              }
-
-              /** Called by the renderer mixin. Returns the stack to DRAW for this item entity, or null for the real one. */
+              /** Called by the renderer mixin. Returns the stack to DRAW for this flying item entity, or null for the real one. */
               public static ItemStack replacement(ItemEntity entity) {
                   ItemStack assigned = ASSIGNED.get(entity);
                   if (assigned != null) return assigned;
@@ -329,14 +362,6 @@ jobs:
                       if (dx * dx + dy * dy + dz * dz < 2.25) {
                           ItemStack fake = contents[e.getValue()].copyWithCount(1);
                           ASSIGNED.put(entity, fake);
-                          say(MinecraftClient.getInstance(), "disguise applied to flying item");
-                          ItemStack real = entity.getStack().copyWithCount(1);
-                          if (!same(real, fake)) {
-                              SKIN.removeIf(p -> same(p[0], real));
-                              SKIN.add(new ItemStack[]{real, fake});
-                              say(MinecraftClient.getInstance(), "remembered: real item -> look");
-                              if (SKIN.size() > 64) SKIN.remove(0);
-                          }
                           return fake;
                       }
                   }
@@ -355,4 +380,4 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: dispenserdisguise-jar
-          path: proj/build/libs/dispenserdisguise-1.2.7.jar
+          path: proj/build/libs/dispenserdisguise-1.3.3.jar
