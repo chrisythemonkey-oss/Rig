@@ -56,7 +56,7 @@ jobs:
           yarn_mappings=1.21.11+build.4
           loader_version=0.18.4
 
-          mod_version=1.3.3
+          mod_version=1.3.4
           maven_group=com.example
           archives_base_name=dispenserdisguise
 
@@ -277,7 +277,11 @@ jobs:
                   for (Entity e : client.world.getEntities()) {
                       if (e instanceof ItemFrameEntity f) {
                           ItemStack s = f.getHeldItemStack();
-                          if (s.isEmpty() || s.getItem() != FORCE.getItem() || same(s, FORCE) || !isKnownReal(s)) continue;
+                          if (s.isEmpty() || s.getItem() != FORCE.getItem() || same(s, FORCE)) continue;
+                          boolean tracked = REAL_FRAMES.containsKey(f.getUuid());
+                          // A frame we already changed is always changed again if the server puts a map back in it.
+                          if (!tracked && !isKnownReal(s)) continue;
+                          say(client, tracked ? "frame re-applied" : "frame swapped");
                           REAL_FRAMES.put(f.getUuid(), s.copy());
                           f.setHeldItemStack(FORCE.copyWithCount(1), false);
                       }
@@ -380,4 +384,4 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: dispenserdisguise-jar
-          path: proj/build/libs/dispenserdisguise-1.3.3.jar
+          path: proj/build/libs/dispenserdisguise-1.3.4.jar
